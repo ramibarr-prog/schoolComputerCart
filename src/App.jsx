@@ -1,0 +1,232 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { DEFAULT_CARTS, DEFAULT_ADMIN_PIN } from './firebaseConfig';
+import { PERIODS } from './constants/schedule';
+import {
+  getActiveWeekId,
+  shiftWeekId,
+  getWeekDaysWithDates,
+  formatWeekHeaderRange,
+  getDefaultMobileDayIndex,
+} from './utils/weekUtils';
+import {
+  getStorageMode,
+  subscribeToSettings,
+  saveSettings,
+  subscribeToWeekBookings,
+  createBooking,
+  removeBooking,
+} from './services/storageService';
+import Header from './components/Header';
+import CartTabs, { formatCartTabTitle } from './components/CartTabs';
+import ScheduleBoard from './components/ScheduleBoard';
+import BookingModal from './components/BookingModal';
+import AdminPinModal from './components/AdminPinModal';
+import AdminToolbar from './components/AdminToolbar';
+import ConfirmDeleteModal from './components/ConfirmDeleteModal';
+
+export default function App() {
+  const [activeWeekId, setActiveWeekId] = useState(() => getActiveWeekId());
+  const [displayedWeekId, setDisplayedWeekId] = useState(() => getActiveWeekId());
+
+  const [carts, setCarts] = useState(DEFAULT_CARTS);
+  const [adminPin, setAdminPin] = useState(DEFAULT_ADMIN_PIN);
+  const [selectedCartId, setSelectedCartId] = useState(DEFAULT_CARTS[0].id);
+
+  const [bookings, setBookings] = useState([]);
+  const [mobileDayIndex, setMobileDayIndex] = useState(() =>
+    getDefaultMobileDayIndex(getActiveWeekId(), getActiveWeekId())
+  );
+
+  const [activeSlot, setActiveSlot] = useState(null); // { dayIndex, periodId }
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
+  const [adminBookingToDelete, setAdminBookingToDelete] = useState(null);
+
+  const storageMode = getStorageMode();
+
+  // בדיקה אוטומטית כל 30 שניות האם הגיע חמישי 16:00 למעבר שבוע אוטומטי
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const latestActive = getActiveWeekId();
+      setActiveWeekId((prevActive) => {
+        if (prevActive !== latestActive) {
+          setDisplayedWeekId((prevDisplayed) =>
+            prevDisplayed === prevActive ? latestActive : prevDisplayed
+          );
+          setMobileDayIndex(getDefaultMobileDayIndex(latestActive, latestActive));
+          return latestActive;
+        }
+        return prevActive;
+      });
+    }, 30000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // סנכרון הגדרות העגלות וקוד ה-PIN בזמן אמת
+  useEffect(() => {
+    const unsubscribe = subscribeToSettings((settings) => {
+      setCarts(settings.carts);
+      setAdminPin(settings.adminPin);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // סנכרון ההזמנות של השבוע המוצג כרגע בזמן אמת
+  useEffect(() => {
+    const unsubscribe = subscribeToWeekBookings(displayedWeekId, (weekBookings) => {
+      setBookings(weekBookings);
+    });
+    return () => unsubscribe();
+  }, [displayedWeekId]);
+
+  const weekDays = useMemo(
+    () => getWeekDaysWithDates(displayedWeekId),
+    [displayedWeekId]
+  );
+
+  const weekRangeText = useMemo(
+    () => formatWeekHeaderRange(displayedWeekId),
+    [displayedWeekId]
+  );
+
+  const selectedCartIndex = useMemo(() => {
+    const idx = carts.findIndex((c) => c.id === selectedCartId);
+    return idx >= 0 ? idx : 0;
+  }, [carts, selectedCartId]);
+
+  const selectedCart = carts[selectedCartIndex] || carts[0];
+  const selectedCartTitle = formatCartTabTitle(selectedCart, selectedCartIndex);
+
+  const handleAdminButtonClick = () => {
+    if (isAdmin) {
+      setIsAdmin(false);
+      setDisplayedWeekId(activeWeekId);
+      setMobileDayIndex(getDefaultMobileDayIndex(activeWeekId, activeWeekId));
+    } else {
+      setIsPinModalOpen(true);
+    }
+  };
+
+  const activeModalDayObj = activeSlot
+    ? weekDays.find((d) => d.index === activeSlot.dayIndex)
+    : null;
+
+  const activeModalPeriodObj = activeSlot
+    ? PERIODS.find((p) => p.id === activeSlot.periodId)
+    : null;
+
+  const activeSlotBookings = useMemo(() => {
+    if (!activeSlot || !selectedCart) return [];
+    return bookings.filter(
+      (b) =>
+        b.cartId === selectedCart.id &&
+        Number(b.dayIndex) === Number(activeSlot.dayIndex) &&
+        b.periodId === activeSlot.periodId
+    );
+  }, [bookings, activeSlot, selectedCart]);
+
+  const handleCreateBooking = async ({ teacherName, classSubject, quantity }) => {
+    if (!activeSlot || !selectedCart) return;
+    await createBooking({
+      weekId: displayedWeekId,
+      cartId: selectedCart.id,
+      dayIndex: activeSlot.dayIndex,
+      periodId: activeSlot.periodId,
+      teacherName,
+      classSubject,
+      quantity,
+      maxComputers: selectedCart.totalComputers,
+    });
+  };
+
+  const handleRemoveBooking = async (bookingId) => {
+    await removeBooking({
+      weekId: displayedWeekId,
+      bookingId,
+    });
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+      <Header
+        weekRangeText={weekRangeText}
+        isViewingActiveWeek={displayedWeekId === activeWeekId}
+        isAdmin={isAdmin}
+        onAdminButtonClick={handleAdminButtonClick}
+      />
+
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+        {isAdmin && (
+          <AdminToolbar
+            carts={carts}
+            adminPin={adminPin}
+            displayedWeekId={displayedWeekId}
+            activeWeekId={activeWeekId}
+            weekRangeText={weekRangeText}
+            storageMode={storageMode}
+            onPrevWeek={() => {
+              const prev = shiftWeekId(displayedWeekId, -1);
+              setDisplayedWeekId(prev);
+              setMobileDayIndex(getDefaultMobileDayIndex(prev, activeWeekId));
+            }}
+            onNextWeek={() => {
+              const next = shiftWeekId(displayedWeekId, 1);
+              setDisplayedWeekId(next);
+              setMobileDayIndex(getDefaultMobileDayIndex(next, activeWeekId));
+            }}
+            onResetActiveWeek={() => {
+              setDisplayedWeekId(activeWeekId);
+              setMobileDayIndex(getDefaultMobileDayIndex(activeWeekId, activeWeekId));
+            }}
+            onSaveSettings={saveSettings}
+          />
+        )}
+
+        <CartTabs
+          carts={carts}
+          selectedCartId={selectedCart.id}
+          onSelectCart={setSelectedCartId}
+        />
+
+        <ScheduleBoard
+          weekDays={weekDays}
+          selectedCart={selectedCart}
+          bookings={bookings}
+          mobileDayIndex={mobileDayIndex}
+          onSelectMobileDay={setMobileDayIndex}
+          onCellClick={(dayIndex, periodId) =>
+            setActiveSlot({ dayIndex, periodId })
+          }
+          isAdmin={isAdmin}
+          onDeleteFromBoard={(booking) => setAdminBookingToDelete(booking)}
+        />
+      </main>
+
+      <BookingModal
+        isOpen={Boolean(activeSlot)}
+        onClose={() => setActiveSlot(null)}
+        cart={selectedCart}
+        cartDisplayTitle={selectedCartTitle}
+        dayObj={activeModalDayObj}
+        periodObj={activeModalPeriodObj}
+        slotBookings={activeSlotBookings}
+        onCreateBooking={handleCreateBooking}
+        onCancelBooking={handleRemoveBooking}
+      />
+
+      <AdminPinModal
+        isOpen={isPinModalOpen}
+        onClose={() => setIsPinModalOpen(false)}
+        expectedPin={adminPin}
+        onSuccess={() => setIsAdmin(true)}
+      />
+
+      <ConfirmDeleteModal
+        booking={adminBookingToDelete}
+        onClose={() => setAdminBookingToDelete(null)}
+        onConfirm={handleRemoveBooking}
+      />
+    </div>
+  );
+}

@@ -43,7 +43,7 @@ function SlotContent({
   const badgeClasses = getAvailabilityBadgeClasses(available, totalComputers);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col min-h-[5rem]">
       <div>
         <span
           className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-md border ${badgeClasses}`}
@@ -57,9 +57,9 @@ function SlotContent({
           {slotBookings.map((booking) => (
             <li
               key={booking.id}
-              className="flex items-start justify-between gap-1.5 text-xs text-slate-700 leading-snug bg-slate-50/90 border border-slate-100 rounded px-1.5 py-1"
+              className="flex items-start justify-between gap-1.5 text-xs text-slate-700 leading-snug bg-slate-50/90 border border-slate-100 rounded px-1.5 py-1 min-w-0"
             >
-              <span className="break-words">
+              <span className="break-words min-w-0">
                 <span className="font-medium text-slate-800">
                   {booking.teacherName}
                 </span>
@@ -252,7 +252,7 @@ export default function ScheduleBoard({
                       }}
                       tabIndex={0}
                       role="button"
-                      className={`p-2.5 align-top h-24 cursor-pointer hover:bg-slate-50/90 focus:outline-none focus:bg-slate-50 transition-colors ${
+                      className={`p-2.5 align-top cursor-pointer hover:bg-slate-50/90 focus:outline-none focus:bg-slate-50 transition-colors ${
                         idx < weekDays.length - 1 ? 'border-l border-slate-200' : ''
                       }`}
                     >

@@ -71,9 +71,57 @@ function waitWithTimeout(promise, ms = 3500) {
 
 function formatFirebaseError(err, fallbackMsg) {
   if (err?.code === 'permission-denied') {
-    return 'חסרות הרשאות ב-Firebase Firestore. יש להיכנס ל-Firestore Database -> Rules ולפרסם הרשאות קריאה וכתיבה.';
+    return 'חסרות הרשאות ב-Firebase Firestore. יש להיכנס ל-Firebase Console ← Firestore Database ← Rules וללחוץ Publish.';
+  }
+  if (err?.code === 'not-found') {
+    return 'מסד הנתונים Firestore עדיין לא נוצר ב-Firebase. יש להיכנס ל-Build ← Firestore Database וללחוץ Create database.';
   }
   return err?.message || fallbackMsg;
+}
+
+/**
+ * בדיקה מהירה האם מסד הנתונים Firestore קיים ופתוח לגישה
+ */
+export async function checkFirebaseHealth() {
+  if (activeMode !== 'firebase' || !firebaseConfig.projectId) {
+    return { ok: true };
+  }
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/settings/schoolConfig`;
+    const res = await fetch(url);
+    if (res.ok) {
+      return { ok: true };
+    }
+    const text = await res.text();
+    if (res.status === 404) {
+      if (text.toLowerCase().includes('database (default) does not exist')) {
+        return {
+          ok: false,
+          message:
+            'אין סנכרון לענן: מסד הנתונים Firestore עדיין לא נוצר בפרויקט Firebase. היכנסו ל-Firebase Console ← Build ← Firestore Database ולחצו Create database.',
+        };
+      }
+      // המסד קיים ונגיש, פשוט המסמך schoolConfig עדיין לא נוצר
+      return { ok: true };
+    }
+    if (res.status === 403) {
+      return {
+        ok: false,
+        message:
+          'אין סנכרון לענן: Firebase חוסם קריאה וכתיבה (Missing Permissions). היכנסו ל-Firebase Console ← Firestore Database ← Rules, הדביקו את חוקי הגישה ולחצו Publish.',
+      };
+    }
+    return {
+      ok: false,
+      message: `שגיאת חיבור ל-Firebase (קוד ${res.status}). בדקו את הגדרות Firestore Database.`,
+    };
+  } catch {
+    return {
+      ok: false,
+      message:
+        'לא ניתן להתחבר לשרת Firebase מהרשת הנוכחית. ייתכן שסינון אינטרנט או חומת אש חוסמים את firestore.googleapis.com.',
+    };
+  }
 }
 
 export function getStorageMode() {
@@ -279,6 +327,7 @@ export async function createBooking({
   classSubject,
   quantity,
   maxComputers,
+  onSyncError,
 }) {
   const cleanTeacher = teacherName.trim();
   const cleanClassSubject = classSubject.trim();
@@ -325,16 +374,18 @@ export async function createBooking({
     const bookingsCol = collection(db, 'weeks', weekId, 'bookings');
     const bookingRef = doc(bookingsCol);
 
-    // מעדכן מיד את הזיכרון החי למניעת הזמנה כפולה בלחיצות מהירות
+    // מעדכן מיד את הזיכרון החי למניעת הזמנה כפולה ולסגירה מיידית של החלונית
     const optimisticRecord = { id: bookingRef.id, ...bookingPayload };
     liveBookingsByWeek.set(weekId, [...currentWeekBookings, optimisticRecord]);
 
-    try {
-      await waitWithTimeout(setDoc(bookingRef, bookingPayload));
-    } catch (err) {
+    // כותב ל-Firestore ברקע (onSnapshot מעדכן את הלוח מיידית) ומדווח מיד אם הענן דוחה את הכתיבה
+    setDoc(bookingRef, bookingPayload).catch((err) => {
+      console.error('שגיאה בשמירת ההזמנה בענן:', err);
       liveBookingsByWeek.set(weekId, currentWeekBookings);
-      throw new Error(formatFirebaseError(err, 'אירעה שגיאה בשמירת ההזמנה.'));
-    }
+      if (onSyncError) {
+        onSyncError(formatFirebaseError(err, 'שגיאה בשמירת ההזמנה בענן Firebase.'));
+      }
+    });
 
     return optimisticRecord;
   }
@@ -377,7 +428,7 @@ export async function createBooking({
 /**
  * ביטול / מחיקת הזמנה קיימת
  */
-export async function removeBooking({ weekId, bookingId }) {
+export async function removeBooking({ weekId, bookingId, onSyncError }) {
   if (activeMode === 'firebase' && db) {
     const prevWeekBookings = liveBookingsByWeek.get(weekId) || [];
     liveBookingsByWeek.set(
@@ -386,12 +437,13 @@ export async function removeBooking({ weekId, bookingId }) {
     );
 
     const bookingRef = doc(db, 'weeks', weekId, 'bookings', bookingId);
-    try {
-      await waitWithTimeout(deleteDoc(bookingRef));
-    } catch (err) {
+    deleteDoc(bookingRef).catch((err) => {
+      console.error('שגיאה במחיקת ההזמנה בענן:', err);
       liveBookingsByWeek.set(weekId, prevWeekBookings);
-      throw new Error(formatFirebaseError(err, 'אירעה שגיאה בביטול ההזמנה.'));
-    }
+      if (onSyncError) {
+        onSyncError(formatFirebaseError(err, 'שגיאה בביטול ההזמנה בענן Firebase.'));
+      }
+    });
     return;
   }
 

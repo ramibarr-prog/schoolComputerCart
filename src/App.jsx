@@ -10,6 +10,7 @@ import {
 } from './utils/weekUtils';
 import {
   getStorageMode,
+  checkFirebaseHealth,
   subscribeToSettings,
   saveSettings,
   subscribeToWeekBookings,
@@ -64,6 +65,22 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
+  // בדיקת חיבור והרשאות מול Firebase בעליית האפליקציה
+  useEffect(() => {
+    let active = true;
+    checkFirebaseHealth().then((result) => {
+      if (!active) return;
+      if (!result.ok && result.message) {
+        setSyncError(result.message);
+      } else {
+        setSyncError('');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // סנכרון הגדרות העגלות וקוד ה-PIN בזמן אמת
   useEffect(() => {
     const unsubscribe = subscribeToSettings((settings) => {
@@ -79,7 +96,6 @@ export default function App() {
       displayedWeekId,
       (weekBookings) => {
         setBookings(weekBookings);
-        setSyncError('');
       },
       (err) => {
         if (err?.code === 'permission-denied') {
@@ -149,6 +165,7 @@ export default function App() {
       classSubject,
       quantity,
       maxComputers: selectedCart.totalComputers,
+      onSyncError: (msg) => setSyncError(msg),
     });
   };
 
@@ -156,6 +173,7 @@ export default function App() {
     await removeBooking({
       weekId: displayedWeekId,
       bookingId,
+      onSyncError: (msg) => setSyncError(msg),
     });
   };
 

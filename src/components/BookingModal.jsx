@@ -8,12 +8,14 @@ export default function BookingModal({
   dayObj,
   periodObj,
   slotBookings,
+  isAdmin,
   onCreateBooking,
   onCancelBooking,
 }) {
   const [teacherName, setTeacherName] = useState('');
   const [classSubject, setClassSubject] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [isRecurring, setIsRecurring] = useState(false);
   const [confirmingBookingId, setConfirmingBookingId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
@@ -30,6 +32,7 @@ export default function BookingModal({
       setTeacherName('');
       setClassSubject('');
       setQuantity(1);
+      setIsRecurring(false);
       setConfirmingBookingId(null);
       setSubmitting(false);
       setDeletingId(null);
@@ -71,6 +74,7 @@ export default function BookingModal({
         teacherName: teacherName.trim(),
         classSubject: classSubject.trim(),
         quantity: Number(quantity),
+        isRecurring: Boolean(isAdmin && isRecurring),
       });
       setSubmitting(false);
       onClose();
@@ -80,11 +84,11 @@ export default function BookingModal({
     }
   };
 
-  const handleConfirmCancel = async (bookingId) => {
+  const handleConfirmCancel = async (booking, mode = 'week') => {
     setErrorMsg('');
-    setDeletingId(bookingId);
+    setDeletingId(booking.id);
     try {
-      await onCancelBooking(bookingId);
+      await onCancelBooking(booking, mode);
       setConfirmingBookingId(null);
     } catch (err) {
       setErrorMsg(err?.message || 'אירעה שגיאה בביטול ההזמנה.');
@@ -159,6 +163,11 @@ export default function BookingModal({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-slate-800 leading-snug">
+                          {booking.isRecurring && (
+                            <span className="inline-block text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded px-1.5 py-0.5 ml-1.5 align-middle">
+                              קבוע
+                            </span>
+                          )}
                           <span className="font-semibold">
                             {booking.teacherName}
                           </span>
@@ -184,17 +193,46 @@ export default function BookingModal({
                       {isConfirming && (
                         <div className="mt-2.5 pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-medium text-rose-700">
-                            האם לבטל את ההזמנה של {booking.teacherName}?
+                            {booking.isRecurring
+                              ? isAdmin
+                                ? `ביטול שיבוץ קבוע של ${booking.teacherName}:`
+                                : `האם לבטל את השיבוץ הקבוע של ${booking.teacherName} לשבוע זה בלבד?`
+                              : `האם לבטל את ההזמנה של ${booking.teacherName}?`}
                           </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={deletingId === booking.id}
-                              onClick={() => handleConfirmCancel(booking.id)}
-                              className="text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg px-2.5 py-1 transition-colors disabled:opacity-50"
-                            >
-                              {deletingId === booking.id ? 'מבטל...' : 'כן, בטל'}
-                            </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {booking.isRecurring && isAdmin ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === booking.id}
+                                  onClick={() => handleConfirmCancel(booking, 'week')}
+                                  className="text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg px-2.5 py-1 transition-colors disabled:opacity-50"
+                                >
+                                  {deletingId === booking.id ? 'מבטל...' : 'לשבוע זה בלבד'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === booking.id}
+                                  onClick={() => handleConfirmCancel(booking, 'permanent')}
+                                  className="text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg px-2.5 py-1 transition-colors disabled:opacity-50"
+                                >
+                                  {deletingId === booking.id ? 'מוחק...' : 'מחק קבוע'}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={deletingId === booking.id}
+                                onClick={() => handleConfirmCancel(booking, 'week')}
+                                className="text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg px-2.5 py-1 transition-colors disabled:opacity-50"
+                              >
+                                {deletingId === booking.id
+                                  ? 'מבטל...'
+                                  : booking.isRecurring
+                                  ? 'כן, בטל לשבוע זה'
+                                  : 'כן, בטל'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setConfirmingBookingId(null)}
@@ -284,6 +322,20 @@ export default function BookingModal({
                   </button>
                 </div>
               </div>
+
+              {isAdmin && (
+                <label className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={isRecurring}
+                    onChange={(e) => setIsRecurring(e.target.checked)}
+                    className="h-4 w-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span className="text-xs font-medium text-indigo-900">
+                    שיבוץ קבוע (חוזר אוטומטית בכל שבוע)
+                  </span>
+                </label>
+              )}
 
               <button
                 type="submit"

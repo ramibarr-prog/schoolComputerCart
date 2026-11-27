@@ -22,6 +22,7 @@ const LOCAL_SYNC_EVENT = 'school-carts-local-update';
 let db = null;
 let activeMode = 'local';
 const liveBookingsByWeek = new Map();
+let latestSettings = null;
 
 if (isFirebaseConfigured()) {
   try {
@@ -159,7 +160,60 @@ function normalizeSettings(raw) {
       ? raw.adminPin.trim()
       : DEFAULT_ADMIN_PIN;
 
-  return { carts, adminPin };
+  const rawRecurring = Array.isArray(raw?.recurringBookings)
+    ? raw.recurringBookings
+    : [];
+  const recurringBookings = rawRecurring
+    .filter((item) => item && item.id && item.cartId && item.periodId)
+    .map((item) => ({
+      id: String(item.id),
+      cartId: String(item.cartId),
+      dayIndex: Number(item.dayIndex),
+      periodId: String(item.periodId),
+      teacherName: String(item.teacherName || '').trim(),
+      classSubject: String(item.classSubject || '').trim(),
+      quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+      effectiveFromWeekId:
+        typeof item.effectiveFromWeekId === 'string'
+          ? item.effectiveFromWeekId
+          : '',
+      createdAt: Number(item.createdAt) || 0,
+    }))
+    .filter((item) => item.teacherName && item.classSubject);
+
+  return { carts, adminPin, recurringBookings };
+}
+
+/**
+ * ממזג בין הזמנות השבוע הספציפי לבין השיבוצים הקבועים (ללא אלו שבוטלו נקודתית לשבוע זה)
+ */
+export function getEffectiveWeekBookings(weekId, rawWeekDocs, recurringBookings) {
+  const docs = Array.isArray(rawWeekDocs) ? rawWeekDocs : [];
+  const skippedIds = new Set(
+    docs
+      .filter((d) => d && d.type === 'recurring-skip' && d.recurringId)
+      .map((d) => d.recurringId)
+  );
+
+  const regularBookings = docs.filter((d) => d && d.type !== 'recurring-skip');
+
+  const activeRecurring = (Array.isArray(recurringBookings) ? recurringBookings : [])
+    .filter(
+      (r) =>
+        (!r.effectiveFromWeekId || weekId >= r.effectiveFromWeekId) &&
+        !skippedIds.has(r.id)
+    )
+    .map((r) => ({
+      ...r,
+      id: `rec-${r.id}`,
+      recurringId: r.id,
+      weekId,
+      isRecurring: true,
+    }));
+
+  return [...activeRecurring, ...regularBookings].sort(
+    (a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)
+  );
 }
 
 function readLocalSettings() {
@@ -202,25 +256,31 @@ export function subscribeToSettings(onUpdate, onError) {
     return onSnapshot(
       settingsRef,
       (snapshot) => {
-        if (snapshot.exists()) {
-          onUpdate(normalizeSettings(snapshot.data()));
-        } else {
-          onUpdate(normalizeSettings(null));
-        }
+        const normalized = snapshot.exists()
+          ? normalizeSettings(snapshot.data())
+          : normalizeSettings(null);
+        latestSettings = normalized;
+        onUpdate(normalized);
       },
       (err) => {
         console.error('שגיאה בקריאת הגדרות מ-Firestore:', err);
         if (onError) onError(err);
-        onUpdate(readLocalSettings());
+        const fallback = readLocalSettings();
+        latestSettings = fallback;
+        onUpdate(fallback);
       }
     );
   }
 
   // גיבוי אוטומטי: LocalStorage
-  onUpdate(readLocalSettings());
+  const initial = readLocalSettings();
+  latestSettings = initial;
+  onUpdate(initial);
 
   const handleStorageChange = () => {
-    onUpdate(readLocalSettings());
+    const updated = readLocalSettings();
+    latestSettings = updated;
+    onUpdate(updated);
   };
 
   window.addEventListener('storage', handleStorageChange);
@@ -233,10 +293,16 @@ export function subscribeToSettings(onUpdate, onError) {
 }
 
 /**
- * שמירת הגדרות עגלות וקוד PIN (רכז תקשוב)
+ * שמירת הגדרות עגלות, קוד PIN ושיבוצים קבועים (רכז תקשוב)
  */
-export async function saveSettings({ carts, adminPin }) {
-  const normalized = normalizeSettings({ carts, adminPin });
+export async function saveSettings({ carts, adminPin, recurringBookings }) {
+  const current = latestSettings || readLocalSettings();
+  const normalized = normalizeSettings({
+    carts: carts ?? current.carts,
+    adminPin: adminPin ?? current.adminPin,
+    recurringBookings: recurringBookings ?? current.recurringBookings,
+  });
+  latestSettings = normalized;
 
   if (activeMode === 'firebase' && db) {
     const settingsRef = doc(db, 'settings', 'schoolConfig');
@@ -247,6 +313,7 @@ export async function saveSettings({ carts, adminPin }) {
           {
             carts: normalized.carts,
             adminPin: normalized.adminPin,
+            recurringBookings: normalized.recurringBookings,
             updatedAt: Date.now(),
           },
           { merge: true }
@@ -279,6 +346,8 @@ export function subscribeToWeekBookings(weekId, onUpdate, onError) {
             return {
               id: docSnap.id,
               weekId,
+              type: data.type || 'booking',
+              recurringId: data.recurringId || '',
               cartId: data.cartId,
               dayIndex: Number(data.dayIndex),
               periodId: data.periodId,
@@ -352,8 +421,14 @@ export async function createBooking({
   };
 
   if (activeMode === 'firebase' && db) {
-    const currentWeekBookings = liveBookingsByWeek.get(weekId) || [];
-    const alreadyBooked = currentWeekBookings
+    const currentWeekDocs = liveBookingsByWeek.get(weekId) || [];
+    const currentRecurring = latestSettings?.recurringBookings || [];
+    const effectiveBookings = getEffectiveWeekBookings(
+      weekId,
+      currentWeekDocs,
+      currentRecurring
+    );
+    const alreadyBooked = effectiveBookings
       .filter(
         (b) =>
           b.cartId === cartId &&
@@ -376,12 +451,12 @@ export async function createBooking({
 
     // מעדכן מיד את הזיכרון החי למניעת הזמנה כפולה ולסגירה מיידית של החלונית
     const optimisticRecord = { id: bookingRef.id, ...bookingPayload };
-    liveBookingsByWeek.set(weekId, [...currentWeekBookings, optimisticRecord]);
+    liveBookingsByWeek.set(weekId, [...currentWeekDocs, optimisticRecord]);
 
     // כותב ל-Firestore ברקע (onSnapshot מעדכן את הלוח מיידית) ומדווח מיד אם הענן דוחה את הכתיבה
     setDoc(bookingRef, bookingPayload).catch((err) => {
       console.error('שגיאה בשמירת ההזמנה בענן:', err);
-      liveBookingsByWeek.set(weekId, currentWeekBookings);
+      liveBookingsByWeek.set(weekId, currentWeekDocs);
       if (onSyncError) {
         onSyncError(formatFirebaseError(err, 'שגיאה בשמירת ההזמנה בענן Firebase.'));
       }
@@ -392,7 +467,13 @@ export async function createBooking({
 
   // LocalStorage
   const currentList = readLocalBookings(weekId);
-  const alreadyBooked = currentList
+  const currentRecurring = (latestSettings || readLocalSettings()).recurringBookings || [];
+  const effectiveBookings = getEffectiveWeekBookings(
+    weekId,
+    currentList,
+    currentRecurring
+  );
+  const alreadyBooked = effectiveBookings
     .filter(
       (b) =>
         b.cartId === cartId &&
@@ -426,17 +507,146 @@ export async function createBooking({
 }
 
 /**
- * ביטול / מחיקת הזמנה קיימת
+ * יצירת שיבוץ קבוע חדש (חוזר בכל שבוע אוטומטית מהשבוע הנבחר ואילך)
  */
-export async function removeBooking({ weekId, bookingId, onSyncError }) {
+export async function createRecurringBooking({
+  weekId,
+  cartId,
+  dayIndex,
+  periodId,
+  teacherName,
+  classSubject,
+  quantity,
+  maxComputers,
+  onSyncError,
+}) {
+  const cleanTeacher = teacherName.trim();
+  const cleanClassSubject = classSubject.trim();
+  const requestedQty = Math.floor(Number(quantity));
+
+  if (!cleanTeacher || !cleanClassSubject) {
+    throw new Error('נא למלא שם מורה וכיתה/מקצוע.');
+  }
+  if (!Number.isFinite(requestedQty) || requestedQty < 1) {
+    throw new Error('כמות המחשבים חייבת להיות לפחות 1.');
+  }
+
+  const current = latestSettings || readLocalSettings();
+  const rawDocs =
+    activeMode === 'firebase' && db
+      ? liveBookingsByWeek.get(weekId) || []
+      : readLocalBookings(weekId);
+  const effectiveBookings = getEffectiveWeekBookings(
+    weekId,
+    rawDocs,
+    current.recurringBookings
+  );
+  const alreadyBooked = effectiveBookings
+    .filter(
+      (b) =>
+        b.cartId === cartId &&
+        Number(b.dayIndex) === Number(dayIndex) &&
+        b.periodId === periodId
+    )
+    .reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
+
+  const availableNow = Math.max(0, Number(maxComputers) - alreadyBooked);
+  if (requestedQty > availableNow) {
+    throw new Error(
+      availableNow === 0
+        ? 'כל המחשבים בעגלה זו כבר נתפסו לשיעור זה.'
+        : `נותרו כעת ${availableNow} מחשבים פנויים בלבד בשיעור זה.`
+    );
+  }
+
+  const id =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `rec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const newRule = {
+    id,
+    cartId,
+    dayIndex: Number(dayIndex),
+    periodId,
+    teacherName: cleanTeacher,
+    classSubject: cleanClassSubject,
+    quantity: requestedQty,
+    effectiveFromWeekId: weekId,
+    createdAt: Date.now(),
+  };
+
+  const nextRecurring = [...(current.recurringBookings || []), newRule];
+  saveSettings({
+    carts: current.carts,
+    adminPin: current.adminPin,
+    recurringBookings: nextRecurring,
+  }).catch((err) => {
+    console.error('שגיאה בשמירת שיבוץ קבוע:', err);
+    if (onSyncError) {
+      onSyncError(err?.message || 'שגיאה בשמירת שיבוץ קבוע בענן.');
+    }
+  });
+
+  return newRule;
+}
+
+/**
+ * ביטול הזמנה רגילה או ביטול חד-פעמי של שיבוץ קבוע לשבוע ספציפי בלבד
+ */
+export async function removeBooking({ weekId, bookingId, booking, onSyncError }) {
+  const isRecurringInstance = Boolean(booking?.isRecurring && booking?.recurringId);
+
+  if (isRecurringInstance) {
+    const skipDocId = `skip_${booking.recurringId}`;
+    const skipPayload = {
+      type: 'recurring-skip',
+      recurringId: booking.recurringId,
+      weekId,
+      createdAt: Date.now(),
+    };
+
+    if (activeMode === 'firebase' && db) {
+      const prevWeekDocs = liveBookingsByWeek.get(weekId) || [];
+      liveBookingsByWeek.set(weekId, [
+        ...prevWeekDocs,
+        { id: skipDocId, ...skipPayload },
+      ]);
+
+      const skipRef = doc(db, 'weeks', weekId, 'bookings', skipDocId);
+      setDoc(skipRef, skipPayload).catch((err) => {
+        console.error('שגיאה בביטול שיבוץ קבוע לשבוע זה:', err);
+        liveBookingsByWeek.set(weekId, prevWeekDocs);
+        if (onSyncError) {
+          onSyncError(formatFirebaseError(err, 'שגיאה בביטול ההזמנה בענן Firebase.'));
+        }
+      });
+      return;
+    }
+
+    const currentList = readLocalBookings(weekId);
+    const updatedList = [
+      ...currentList.filter((b) => b.id !== skipDocId),
+      { id: skipDocId, ...skipPayload },
+    ];
+    localStorage.setItem(
+      `${LOCAL_BOOKINGS_PREFIX}${weekId}`,
+      JSON.stringify(updatedList)
+    );
+    notifyLocalListeners();
+    return;
+  }
+
+  const targetId = booking?.id || bookingId;
+
   if (activeMode === 'firebase' && db) {
     const prevWeekBookings = liveBookingsByWeek.get(weekId) || [];
     liveBookingsByWeek.set(
       weekId,
-      prevWeekBookings.filter((b) => b.id !== bookingId)
+      prevWeekBookings.filter((b) => b.id !== targetId)
     );
 
-    const bookingRef = doc(db, 'weeks', weekId, 'bookings', bookingId);
+    const bookingRef = doc(db, 'weeks', weekId, 'bookings', targetId);
     deleteDoc(bookingRef).catch((err) => {
       console.error('שגיאה במחיקת ההזמנה בענן:', err);
       liveBookingsByWeek.set(weekId, prevWeekBookings);
@@ -448,10 +658,31 @@ export async function removeBooking({ weekId, bookingId, onSyncError }) {
   }
 
   const currentList = readLocalBookings(weekId);
-  const updatedList = currentList.filter((b) => b.id !== bookingId);
+  const updatedList = currentList.filter((b) => b.id !== targetId);
   localStorage.setItem(
     `${LOCAL_BOOKINGS_PREFIX}${weekId}`,
     JSON.stringify(updatedList)
   );
   notifyLocalListeners();
+}
+
+/**
+ * מחיקה סופית של שיבוץ קבוע (לכל השבועות) - למצב רכז תקשוב בלבד
+ */
+export async function removeRecurringBooking({ recurringId, onSyncError }) {
+  const current = latestSettings || readLocalSettings();
+  const nextRecurring = (current.recurringBookings || []).filter(
+    (r) => r.id !== recurringId
+  );
+
+  saveSettings({
+    carts: current.carts,
+    adminPin: current.adminPin,
+    recurringBookings: nextRecurring,
+  }).catch((err) => {
+    console.error('שגיאה במחיקת שיבוץ קבוע:', err);
+    if (onSyncError) {
+      onSyncError(err?.message || 'שגיאה במחיקת שיבוץ קבוע בענן.');
+    }
+  });
 }

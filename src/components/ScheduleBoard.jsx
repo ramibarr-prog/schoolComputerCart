@@ -60,7 +60,12 @@ function SlotContent({
               className="flex items-start justify-between gap-1.5 text-xs text-slate-700 leading-snug bg-slate-50/90 border border-slate-100 rounded px-1.5 py-1 min-w-0"
             >
               <span className="break-words min-w-0">
-                <span className="font-medium text-slate-800">
+                {booking.isRecurring && (
+                  <span className="inline-block text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded px-1 py-0.2 ml-1 align-middle">
+                    קבוע
+                  </span>
+                )}
+                <span className="font-semibold text-slate-800">
                   {booking.teacherName}
                 </span>
                 {' • '}

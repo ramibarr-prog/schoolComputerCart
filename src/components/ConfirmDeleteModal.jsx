@@ -20,11 +20,11 @@ export default function ConfirmDeleteModal({
 
   if (!booking) return null;
 
-  const handleDelete = async () => {
+  const handleDelete = async (mode = 'week') => {
     setDeleting(true);
     setErrorMsg('');
     try {
-      await onConfirm(booking.id);
+      await onConfirm(booking, mode);
       onClose();
     } catch (err) {
       setErrorMsg(err?.message || 'שגיאה במחיקת ההזמנה. נסו שוב.');
@@ -44,7 +44,9 @@ export default function ConfirmDeleteModal({
       >
         <div>
           <h3 className="text-base font-bold text-slate-900">
-            האם לבטל את ההזמנה של {booking.teacherName}?
+            {booking.isRecurring
+              ? `ביטול שיבוץ קבוע של ${booking.teacherName}`
+              : `האם לבטל את ההזמנה של ${booking.teacherName}?`}
           </h3>
           <p className="text-xs text-slate-500 mt-1">
             {booking.classSubject} • {booking.quantity} מחשבים
@@ -57,7 +59,7 @@ export default function ConfirmDeleteModal({
           </p>
         )}
 
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -65,14 +67,35 @@ export default function ConfirmDeleteModal({
           >
             ביטול
           </button>
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={handleDelete}
-            className="text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg px-3.5 py-2 transition-colors disabled:opacity-50"
-          >
-            {deleting ? 'מוחק...' : 'מחק הזמנה'}
-          </button>
+          {booking.isRecurring ? (
+            <>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => handleDelete('week')}
+                className="text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg px-3.5 py-2 transition-colors disabled:opacity-50"
+              >
+                {deleting ? 'מבטל...' : 'לשבוע זה בלבד'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => handleDelete('permanent')}
+                className="text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg px-3.5 py-2 transition-colors disabled:opacity-50"
+              >
+                {deleting ? 'מוחק...' : 'מחק קבוע (לכל השבועות)'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => handleDelete('week')}
+              className="text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg px-3.5 py-2 transition-colors disabled:opacity-50"
+            >
+              {deleting ? 'מוחק...' : 'מחק הזמנה'}
+            </button>
+          )}
         </div>
       </div>
     </div>

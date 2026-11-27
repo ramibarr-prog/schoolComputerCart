@@ -11,11 +11,14 @@ import {
 import {
   getStorageMode,
   checkFirebaseHealth,
+  getEffectiveWeekBookings,
   subscribeToSettings,
   saveSettings,
   subscribeToWeekBookings,
   createBooking,
+  createRecurringBooking,
   removeBooking,
+  removeRecurringBooking,
 } from './services/storageService';
 import Header from './components/Header';
 import CartTabs, { formatCartTabTitle } from './components/CartTabs';
@@ -31,9 +34,10 @@ export default function App() {
 
   const [carts, setCarts] = useState(DEFAULT_CARTS);
   const [adminPin, setAdminPin] = useState(DEFAULT_ADMIN_PIN);
+  const [recurringBookings, setRecurringBookings] = useState([]);
   const [selectedCartId, setSelectedCartId] = useState(DEFAULT_CARTS[0].id);
 
-  const [bookings, setBookings] = useState([]);
+  const [rawWeekBookings, setRawWeekBookings] = useState([]);
   const [mobileDayIndex, setMobileDayIndex] = useState(() =>
     getDefaultMobileDayIndex(getActiveWeekId(), getActiveWeekId())
   );
@@ -81,11 +85,12 @@ export default function App() {
     };
   }, []);
 
-  // סנכרון הגדרות העגלות וקוד ה-PIN בזמן אמת
+  // סנכרון הגדרות העגלות, קוד ה-PIN והשיבוצים הקבועים בזמן אמת
   useEffect(() => {
     const unsubscribe = subscribeToSettings((settings) => {
       setCarts(settings.carts);
       setAdminPin(settings.adminPin);
+      setRecurringBookings(settings.recurringBookings || []);
     });
     return () => unsubscribe();
   }, []);
@@ -95,7 +100,7 @@ export default function App() {
     const unsubscribe = subscribeToWeekBookings(
       displayedWeekId,
       (weekBookings) => {
-        setBookings(weekBookings);
+        setRawWeekBookings(weekBookings);
       },
       (err) => {
         if (err?.code === 'permission-denied') {
@@ -107,6 +112,16 @@ export default function App() {
     );
     return () => unsubscribe();
   }, [displayedWeekId]);
+
+  const bookings = useMemo(
+    () =>
+      getEffectiveWeekBookings(
+        displayedWeekId,
+        rawWeekBookings,
+        recurringBookings
+      ),
+    [displayedWeekId, rawWeekBookings, recurringBookings]
+  );
 
   const weekDays = useMemo(
     () => getWeekDaysWithDates(displayedWeekId),
@@ -154,8 +169,28 @@ export default function App() {
     );
   }, [bookings, activeSlot, selectedCart]);
 
-  const handleCreateBooking = async ({ teacherName, classSubject, quantity }) => {
+  const handleCreateBooking = async ({
+    teacherName,
+    classSubject,
+    quantity,
+    isRecurring,
+  }) => {
     if (!activeSlot || !selectedCart) return;
+    if (isRecurring && isAdmin) {
+      await createRecurringBooking({
+        weekId: displayedWeekId,
+        cartId: selectedCart.id,
+        dayIndex: activeSlot.dayIndex,
+        periodId: activeSlot.periodId,
+        teacherName,
+        classSubject,
+        quantity,
+        maxComputers: selectedCart.totalComputers,
+        onSyncError: (msg) => setSyncError(msg),
+      });
+      return;
+    }
+
     await createBooking({
       weekId: displayedWeekId,
       cartId: selectedCart.id,
@@ -169,10 +204,24 @@ export default function App() {
     });
   };
 
-  const handleRemoveBooking = async (bookingId) => {
+  const handleRemoveBooking = async (bookingOrId, mode = 'week') => {
+    const booking =
+      typeof bookingOrId === 'object' && bookingOrId !== null
+        ? bookingOrId
+        : { id: bookingOrId };
+
+    if (mode === 'permanent' && booking.recurringId && isAdmin) {
+      await removeRecurringBooking({
+        recurringId: booking.recurringId,
+        onSyncError: (msg) => setSyncError(msg),
+      });
+      return;
+    }
+
     await removeBooking({
       weekId: displayedWeekId,
-      bookingId,
+      bookingId: booking.id,
+      booking,
       onSyncError: (msg) => setSyncError(msg),
     });
   };
@@ -249,6 +298,7 @@ export default function App() {
           dayObj={activeModalDayObj}
           periodObj={activeModalPeriodObj}
           slotBookings={activeSlotBookings}
+          isAdmin={isAdmin}
           onCreateBooking={handleCreateBooking}
           onCancelBooking={handleRemoveBooking}
         />

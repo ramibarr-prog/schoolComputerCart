@@ -1,15 +1,12 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
+  initializeFirestore,
   getFirestore,
   doc,
   collection,
   onSnapshot,
   setDoc,
-  addDoc,
   deleteDoc,
-  getDocs,
-  query,
-  where,
 } from 'firebase/firestore';
 import {
   firebaseConfig,
@@ -24,17 +21,59 @@ const LOCAL_SYNC_EVENT = 'school-carts-local-update';
 
 let db = null;
 let activeMode = 'local';
+const liveBookingsByWeek = new Map();
 
 if (isFirebaseConfigured()) {
   try {
-    const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-    db = getFirestore(app);
+    const isNewApp = getApps().length === 0;
+    const app = isNewApp ? initializeApp(firebaseConfig) : getApps()[0];
+    db = isNewApp
+      ? initializeFirestore(app, { experimentalForceLongPolling: true })
+      : getFirestore(app);
     activeMode = 'firebase';
   } catch (err) {
     console.warn('שגיאה באתחול Firebase, עובר אוטומטית למצב LocalStorage:', err);
     db = null;
     activeMode = 'local';
   }
+}
+
+function waitWithTimeout(promise, ms = 3500) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve('timeout');
+      }
+    }, ms);
+
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve(val);
+        }
+      },
+      (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          console.error('שגיאת סנכרון ברקע מול Firebase:', err);
+        }
+      }
+    );
+  });
+}
+
+function formatFirebaseError(err, fallbackMsg) {
+  if (err?.code === 'permission-denied') {
+    return 'חסרות הרשאות ב-Firebase Firestore. יש להיכנס ל-Firestore Database -> Rules ולפרסם הרשאות קריאה וכתיבה.';
+  }
+  return err?.message || fallbackMsg;
 }
 
 export function getStorageMode() {
@@ -153,15 +192,21 @@ export async function saveSettings({ carts, adminPin }) {
 
   if (activeMode === 'firebase' && db) {
     const settingsRef = doc(db, 'settings', 'schoolConfig');
-    await setDoc(
-      settingsRef,
-      {
-        carts: normalized.carts,
-        adminPin: normalized.adminPin,
-        updatedAt: Date.now(),
-      },
-      { merge: true }
-    );
+    try {
+      await waitWithTimeout(
+        setDoc(
+          settingsRef,
+          {
+            carts: normalized.carts,
+            adminPin: normalized.adminPin,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        )
+      );
+    } catch (err) {
+      throw new Error(formatFirebaseError(err, 'שגיאה בשמירת ההגדרות ב-Firebase.'));
+    }
     return normalized;
   }
 
@@ -196,6 +241,7 @@ export function subscribeToWeekBookings(weekId, onUpdate, onError) {
             };
           })
           .sort((a, b) => a.createdAt - b.createdAt);
+        liveBookingsByWeek.set(weekId, list);
         onUpdate(list);
       },
       (err) => {
@@ -257,19 +303,17 @@ export async function createBooking({
   };
 
   if (activeMode === 'firebase' && db) {
-    const bookingsCol = collection(db, 'weeks', weekId, 'bookings');
-    const cartQuery = query(bookingsCol, where('cartId', '==', cartId));
-    const existingSnap = await getDocs(cartQuery);
+    const currentWeekBookings = liveBookingsByWeek.get(weekId) || [];
+    const alreadyBooked = currentWeekBookings
+      .filter(
+        (b) =>
+          b.cartId === cartId &&
+          Number(b.dayIndex) === Number(dayIndex) &&
+          b.periodId === periodId
+      )
+      .reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
 
-    let alreadyBooked = 0;
-    existingSnap.forEach((docSnap) => {
-      const data = docSnap.data();
-      if (Number(data.dayIndex) === Number(dayIndex) && data.periodId === periodId) {
-        alreadyBooked += Number(data.quantity) || 0;
-      }
-    });
-
-    const availableNow = Math.max(0, maxComputers - alreadyBooked);
+    const availableNow = Math.max(0, Number(maxComputers) - alreadyBooked);
     if (requestedQty > availableNow) {
       throw new Error(
         availableNow === 0
@@ -278,8 +322,21 @@ export async function createBooking({
       );
     }
 
-    const docRef = await addDoc(bookingsCol, bookingPayload);
-    return { id: docRef.id, ...bookingPayload };
+    const bookingsCol = collection(db, 'weeks', weekId, 'bookings');
+    const bookingRef = doc(bookingsCol);
+
+    // מעדכן מיד את הזיכרון החי למניעת הזמנה כפולה בלחיצות מהירות
+    const optimisticRecord = { id: bookingRef.id, ...bookingPayload };
+    liveBookingsByWeek.set(weekId, [...currentWeekBookings, optimisticRecord]);
+
+    try {
+      await waitWithTimeout(setDoc(bookingRef, bookingPayload));
+    } catch (err) {
+      liveBookingsByWeek.set(weekId, currentWeekBookings);
+      throw new Error(formatFirebaseError(err, 'אירעה שגיאה בשמירת ההזמנה.'));
+    }
+
+    return optimisticRecord;
   }
 
   // LocalStorage
@@ -293,7 +350,7 @@ export async function createBooking({
     )
     .reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
 
-  const availableNow = Math.max(0, maxComputers - alreadyBooked);
+  const availableNow = Math.max(0, Number(maxComputers) - alreadyBooked);
   if (requestedQty > availableNow) {
     throw new Error(
       availableNow === 0
@@ -322,8 +379,19 @@ export async function createBooking({
  */
 export async function removeBooking({ weekId, bookingId }) {
   if (activeMode === 'firebase' && db) {
+    const prevWeekBookings = liveBookingsByWeek.get(weekId) || [];
+    liveBookingsByWeek.set(
+      weekId,
+      prevWeekBookings.filter((b) => b.id !== bookingId)
+    );
+
     const bookingRef = doc(db, 'weeks', weekId, 'bookings', bookingId);
-    await deleteDoc(bookingRef);
+    try {
+      await waitWithTimeout(deleteDoc(bookingRef));
+    } catch (err) {
+      liveBookingsByWeek.set(weekId, prevWeekBookings);
+      throw new Error(formatFirebaseError(err, 'אירעה שגיאה בביטול ההזמנה.'));
+    }
     return;
   }
 

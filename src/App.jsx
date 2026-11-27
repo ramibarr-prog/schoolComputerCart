@@ -41,6 +41,7 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [adminBookingToDelete, setAdminBookingToDelete] = useState(null);
+  const [syncError, setSyncError] = useState('');
 
   const storageMode = getStorageMode();
 
@@ -74,9 +75,20 @@ export default function App() {
 
   // סנכרון ההזמנות של השבוע המוצג כרגע בזמן אמת
   useEffect(() => {
-    const unsubscribe = subscribeToWeekBookings(displayedWeekId, (weekBookings) => {
-      setBookings(weekBookings);
-    });
+    const unsubscribe = subscribeToWeekBookings(
+      displayedWeekId,
+      (weekBookings) => {
+        setBookings(weekBookings);
+        setSyncError('');
+      },
+      (err) => {
+        if (err?.code === 'permission-denied') {
+          setSyncError(
+            'חסרות הרשאות ב-Firebase Firestore: יש להיכנס ל-Firestore Database -> Rules וללחוץ Publish על חוקי הגישה.'
+          );
+        }
+      }
+    );
     return () => unsubscribe();
   }, [displayedWeekId]);
 
@@ -157,6 +169,12 @@ export default function App() {
       />
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+        {syncError && (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs sm:text-sm text-rose-800">
+            {syncError}
+          </div>
+        )}
+
         {isAdmin && (
           <AdminToolbar
             carts={carts}
@@ -203,17 +221,20 @@ export default function App() {
         />
       </main>
 
-      <BookingModal
-        isOpen={Boolean(activeSlot)}
-        onClose={() => setActiveSlot(null)}
-        cart={selectedCart}
-        cartDisplayTitle={selectedCartTitle}
-        dayObj={activeModalDayObj}
-        periodObj={activeModalPeriodObj}
-        slotBookings={activeSlotBookings}
-        onCreateBooking={handleCreateBooking}
-        onCancelBooking={handleRemoveBooking}
-      />
+      {activeSlot && (
+        <BookingModal
+          key={`${selectedCart.id}-${activeSlot.dayIndex}-${activeSlot.periodId}`}
+          isOpen={true}
+          onClose={() => setActiveSlot(null)}
+          cart={selectedCart}
+          cartDisplayTitle={selectedCartTitle}
+          dayObj={activeModalDayObj}
+          periodObj={activeModalPeriodObj}
+          slotBookings={activeSlotBookings}
+          onCreateBooking={handleCreateBooking}
+          onCancelBooking={handleRemoveBooking}
+        />
+      )}
 
       <AdminPinModal
         isOpen={isPinModalOpen}

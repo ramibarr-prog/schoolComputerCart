@@ -31,6 +31,8 @@ export default function BookingModal({
       setClassSubject('');
       setQuantity(1);
       setConfirmingBookingId(null);
+      setSubmitting(false);
+      setDeletingId(null);
       setErrorMsg('');
     }
   }, [isOpen, cart?.id, dayObj?.index, periodObj?.id]);
@@ -70,10 +72,10 @@ export default function BookingModal({
         classSubject: classSubject.trim(),
         quantity: Number(quantity),
       });
+      setSubmitting(false);
       onClose();
     } catch (err) {
       setErrorMsg(err?.message || 'אירעה שגיאה בשמירת ההזמנה.');
-    } finally {
       setSubmitting(false);
     }
   };
@@ -217,7 +219,9 @@ export default function BookingModal({
               className="pt-4 border-t border-slate-200 space-y-3.5"
             >
               <h3 className="text-xs font-semibold text-slate-500">
-                הזמנה חדשה
+                {slotBookings.length > 0
+                  ? `הזמנת מחשבים נוספים (נותרו ${available} פנויים)`
+                  : 'הזמנה חדשה'}
               </h3>
 
               <div>
